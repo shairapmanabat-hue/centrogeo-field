@@ -140,7 +140,7 @@
    Data is stored on the phone (IndexedDB). Nothing leaves the
    phone until the operator taps "Upload to Cloud".
    ========================================================= */
-const APP_VERSION = '1.7.3';
+const APP_VERSION = '1.7.4';
 const HUB_URL = 'https://script.google.com/macros/s/AKfycbwnmnHZio9ZR13RNc4CFAdVFBSCcycojXxAf-zPEik1oTtyKk-ZS2QE5f-Y1LxLczrf/exec';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -479,8 +479,8 @@ async function editSPT(b, s){
   let lastFile = null, lastG = null, rot = 0;
   const pick = async e => {
     const f = e.target.files[0]; if (!f) return;
-    q('#sptph').innerHTML = '<div class="empty" style="padding:16px">Processing photo… getting GPS</div>';
-    let g = null; try { g = await getGPS(12000); } catch(err){}
+    q('#sptph').innerHTML = '<div class="empty" style="padding:16px">Processing photo…</div>';
+    const g = null;
     lastFile = f; lastG = g; rot = 0;
     try {
       const data = await processPhoto(f, {project:proj?.name||'', bh:b.bhNo, gps:g, type:'Sample'});
@@ -685,7 +685,7 @@ const PHOTO_TYPES = ['Whiteboard / SPT log','Borehole location','Drilling rig','
 const it_label = c => c.slot;
 const REQUIRED_PHOTOS = [
   // Site photos are stored as "Corner 1-3" so the Report Hub puts them in its site photo slots
-  {key:'corners', name:'Take 3 photos of the site with GPS.', gps:true, slots:['Corner 1','Corner 2','Corner 3'], labels:['Site Photo 1','Site Photo 2','Site Photo 3']},
+  {key:'corners', name:'Take 3 photos of the site with GPS. Site Photo 1 sets the borehole location, so take it at the borehole with the camera\'s location tag on.', gps:true, slots:['Corner 1','Corner 2','Corner 3'], labels:['Site Photo 1','Site Photo 2','Site Photo 3']},
   {key:'water', name:'Take 1 photo of the water level reading.', gps:false, slots:['Water Level']},
 ]
 function tabPhotos(b, p, photos, opts={}){
@@ -736,19 +736,18 @@ function tabPhotos(b, p, photos, opts={}){
   });
   const saveReq = async e => {
     const f = e.target.files[0]; e.target.value = ''; if (!f || !cur) return;
-    toast('Getting GPS…');
-    let g = null; try { g = await getGPS(20000); } catch(err){ toast(err.message, 3500); }
+    const g = cur.it.gps ? await exifGPS(f) : null;
     const data = await previewPhoto(f, {project:p?.name||'', bh:b.bhNo, gps:g, type:it_label(cur)});
     if (!data) return;
     for (const old of req.filter(x=>x.reqKey===cur.it.key && x.slot===cur.slot)) await dbDel('photos', old.uid);
     await dbPut('photos', {uid:uid(), bhUid:b.uid, reqKey:cur.it.key, slot:cur.slot, category:cur.it.name, caption:cur.slot, data, lat:g?.lat??null, lng:g?.lng??null, acc:g?.acc??null, takenAt:nowISO(), uploadedAt:null});
-    await touch(b); toast(g ? `${cur.slot} saved` : `${cur.slot} saved — no GPS, retake outdoors`, 3000); go({view:'bh', id:b.uid, tab:tabName});
+    await touch(b); toast(g || !cur.it.gps ? `${cur.slot} saved` : `${cur.slot} saved — this photo has no GPS location. Turn on location tags in the camera app and retake.`, g || !cur.it.gps ? 3000 : 5000); go({view:'bh', id:b.uid, tab:tabName});
   };
   $('#rcam').onchange = saveReq; $('#rgal').onchange = saveReq;
   const saveVid = async e => {
     const f = e.target.files[0]; e.target.value = ''; if (!f || !cur) return;
     const ok = await previewVideo(f, cur.slot); if (!ok) return;
-    let g = null; try { g = await getGPS(8000); } catch(err){}
+    const g = null;
     for (const old of req.filter(x=>x.reqKey===cur.it.key && x.slot===cur.slot)) await dbDel('photos', old.uid);
     const ext = (f.name.split('.').pop() || 'mp4').toLowerCase();
     await dbPut('photos', {uid:uid(), bhUid:b.uid, reqKey:cur.it.key, slot:cur.slot, kind:'video', category:cur.it.name, caption:cur.slot, blob:f, mime:f.type||'video/mp4', ext, size:f.size, lat:g?.lat??null, lng:g?.lng??null, acc:g?.acc??null, takenAt:nowISO(), uploadedAt:null});
@@ -756,6 +755,35 @@ function tabPhotos(b, p, photos, opts={}){
   };
   $('#vcam').onchange = saveVid; $('#vgal').onchange = saveVid;
 
+}
+/* Borehole location: read the GPS location tag saved inside the photo by the phone's camera */
+async function exifGPS(file){
+  try {
+    const v = new DataView(await file.slice(0, 262144).arrayBuffer());
+    if (v.getUint16(0) !== 0xFFD8) return null;
+    let o = 2;
+    while (o < v.byteLength - 4){
+      const mk = v.getUint16(o), len = v.getUint16(o+2);
+      if (mk === 0xFFE1 && v.getUint32(o+4) === 0x45786966){
+        const t = o + 10, le = v.getUint16(t) === 0x4949;
+        const ifd0 = t + v.getUint32(t+4, le), n0 = v.getUint16(ifd0, le);
+        let gp = 0;
+        for (let i=0;i<n0;i++){ const e = ifd0 + 2 + i*12; if (v.getUint16(e, le) === 0x8825) gp = t + v.getUint32(e+8, le); }
+        if (!gp) return null;
+        const n = v.getUint16(gp, le), tag = {};
+        for (let i=0;i<n;i++){ const e = gp + 2 + i*12; tag[v.getUint16(e, le)] = e; }
+        const ref = k => tag[k] ? String.fromCharCode(v.getUint8(tag[k]+8)) : '';
+        const dms = k => { if (!tag[k]) return null; const off = t + v.getUint32(tag[k]+8, le); const r = j => { const d = v.getUint32(off+j*8+4, le); return d ? v.getUint32(off+j*8, le)/d : 0; }; return r(0) + r(1)/60 + r(2)/3600; };
+        let lat = dms(2), lng = dms(4);
+        if (lat == null || lng == null || (lat === 0 && lng === 0)) return null;
+        if (ref(1) === 'S') lat = -lat; if (ref(3) === 'W') lng = -lng;
+        return {lat:+lat.toFixed(6), lng:+lng.toFixed(6), acc:null, time:nowISO(), from:'photo'};
+      }
+      if ((mk & 0xFF00) !== 0xFF00) break;
+      o += 2 + len;
+    }
+  } catch(e){}
+  return null;
 }
 /* Auto-rotate: read the phone's EXIF orientation so sideways/upside-down photos come out upright */
 async function exifOrientation(file){
@@ -804,8 +832,8 @@ async function processPhoto(file, info, extraRot=0){
   w = c.width; h = c.height;
   const fs = Math.max(14, Math.round(Math.min(w, h*1.33)/45)); const lines = [
     `CENTROGEO · ${info.project} · ${info.bh}`,
-    info.gps ? `Lat ${info.gps.lat}  Lng ${info.gps.lng}  (±${info.gps.acc} m)` : 'GPS: not available',
-    `${fmtDT(nowISO())} · ${info.type}`];
+    info.gps ? `Lat ${info.gps.lat}  Lng ${info.gps.lng}` : '',
+    `${fmtDT(nowISO())} · ${info.type}`].filter(Boolean);
   const bh = fs*1.35*lines.length + fs*0.8;
   x.fillStyle = 'rgba(0,0,0,.55)'; x.fillRect(0, h-bh, w, bh);
   x.fillStyle = '#fff'; x.font = `600 ${fs}px system-ui, sans-serif`; x.textBaseline = 'top';
