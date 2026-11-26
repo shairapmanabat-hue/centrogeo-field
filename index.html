@@ -151,7 +151,7 @@
    Data is stored on the phone (IndexedDB). Nothing leaves the
    phone until the operator taps "Upload to Cloud".
    ========================================================= */
-const APP_VERSION = '1.8.0';
+const APP_VERSION = '1.8.1';
 const HUB_URL = 'https://script.google.com/macros/s/AKfycbwnmnHZio9ZR13RNc4CFAdVFBSCcycojXxAf-zPEik1oTtyKk-ZS2QE5f-Y1LxLczrf/exec';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -357,7 +357,8 @@ async function viewProject(id){
   $('#dp').onclick = () => deleteProject(p);
   document.querySelectorAll('[data-b]').forEach(c=>c.onclick=()=>go({view:'bh', id:c.dataset.b}));
   const pend = bhs.filter(b=>!b.uploadedAt || b.updatedAt>b.uploadedAt);
-  setFab(`<button class="pri" id="nb">+ New Borehole</button>${bhs.length?(pend.length?`<button class="acc" id="ua">☁ Upload Project (${pend.length} BH)</button>`:`<button class="acc" id="pf">🧾 Proof of upload</button>`):''}`);
+  const lq = liqNeedsSend(p);
+  setFab(`<button class="pri" id="nb">+ New Borehole</button>${bhs.length?(pend.length?`<button class="acc" id="ua">☁ Upload Project (${pend.length} BH)</button>`:(lq?`<button class="acc" id="sl">☁ Send liquidation</button>`:`<button class="acc" id="pf">🧾 Proof of upload</button>`)):''}`);
   $('#nb').onclick = async () => {
     const next = 'BH-' + (bhs.length + 1);
     const b = {uid:uid(), projectUid:id, bhNo:next, dateStart:'', dateEnd:'', operator:'', helper:'', method:'Standard Penetration Test', weather:'', gps:null, spt:[], water:[], notes:'', createdAt:nowISO(), updatedAt:nowISO(), uploadedAt:null};
@@ -365,6 +366,28 @@ async function viewProject(id){
   };
   if ($('#ua') && pend.length) $('#ua').onclick = () => uploadMany(pend.map(b=>b.uid));
   if ($('#pf')) $('#pf').onclick = () => go({view:'proof', id:p.uid});
+  if ($('#sl')) $('#sl').onclick = () => sendLiqOnly(p);
+}
+
+/* Liquidation entered or changed after the boreholes were uploaded still needs sending */
+function liqNeedsSend(p){
+  if (!(p.cash||[]).length && !(p.expenses||[]).length) return false;
+  const l = p.liq; if (!l || !l.sentAt) return true;
+  if (l.status === 'approved') return false;
+  return l.status === 'returned' || (p.liqEditedAt||'') > l.sentAt;
+}
+async function sendLiqOnly(p){
+  const m = modal(`<h2>Sending liquidation</h2><p id="ul" class="muted">Starting…</p><div class="acts"><button id="cl" disabled>Please wait…</button></div>`);
+  const say = t => { m.querySelector('#ul').textContent = t; };
+  let msg;
+  try {
+    if (!navigator.onLine) throw new Error('No signal. Your liquidation is still safe on the phone.');
+    const r = await sendLiquidation(p, say);
+    msg = r==='sent' ? 'Done! Liquidation sent to the office for approval.' : r==='approved' ? 'This liquidation is already approved.' : r==='empty' ? 'Nothing to send yet. Add petty cash or expenses first.' : 'Already sent. Nothing changed.';
+  } catch(e){ msg = 'Failed: ' + (e.message||e) + '\nYour liquidation is still safe on the phone — try again.'; if (e.auth) showGate('Sign in again to send the liquidation.'); }
+  say(msg); m.querySelector('#ul').style.whiteSpace = 'pre-line';
+  const cl = m.querySelector('#cl'); cl.disabled = false; cl.textContent = 'Close'; cl.className = 'pri';
+  cl.onclick = () => { m.remove(); render(); };
 }
 
 /* ---------- Proof of upload: checks with the Hub what it really received; the operator screenshots this ---------- */
@@ -414,8 +437,8 @@ async function viewProof(id){
   let liqText;
   if (!(fresh.cash||[]).length && !(fresh.expenses||[]).length){ liqText = '<span class="badge b-bad">Nothing entered</span>'; problems.push('Liquidation is empty'); }
   else if (r.liq && r.liq.error){ liqText = '<span class="badge b-new">Could not check</span>'; problems.push('Liquidation could not be checked, try again'); }
-  else if (!hl){ liqText = '<span class="badge b-bad">Not sent</span>'; problems.push('Liquidation not sent – tap Upload Project'); }
-  else if (liqChanged){ liqText = '<span class="badge b-bad">Changed · upload again</span>'; problems.push('Liquidation changed – upload again'); }
+  else if (!hl){ liqText = '<span class="badge b-bad">Not sent</span>'; problems.push('Liquidation not sent – go back and tap Send liquidation'); }
+  else if (liqChanged){ liqText = '<span class="badge b-bad">Changed · upload again</span>'; problems.push('Liquidation changed – go back and tap Send liquidation'); }
   else { const [t,c] = LIQ_LABEL[hl.status] || LIQ_LABEL.pending; liqText = `<span class="badge ${c}">Received · ${t}</span>`; if (hl.status==='returned') problems.push('Liquidation was returned by the office'); }
   const done = r.found && !problems.length;
   $('#app').innerHTML = `
@@ -1040,7 +1063,7 @@ function liqBadge(p){
 }
 function liqStatusCard(p){
   const l = p.liq;
-  if (!l || !l.sentAt) return `<div class="card muted" style="margin-top:8px">Not sent yet. It is sent to the office for approval when you tap <b>Upload Project</b>.</div>`;
+  if (!l || !l.sentAt) return `<div class="card muted" style="margin-top:8px">Not sent yet. Go back to the project and tap <b>Upload Project</b> or <b>Send liquidation</b> to send it to the office for approval.</div>`;
   const [t] = LIQ_LABEL[l.status] || LIQ_LABEL.pending;
   return `<div class="card" style="margin-top:8px"><div class="row"><b>Office approval</b>${liqBadge(p)}</div>
     <div class="muted" style="margin-top:4px">Sent ${fmtDT(l.sentAt)}${l.reviewedAt?` · ${t} ${fmtDT(l.reviewedAt)}`:''}</div>
