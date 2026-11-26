@@ -51,6 +51,17 @@
   button.sm{padding:6px 10px;font-size:12.5px}
   button:disabled{opacity:.5}
   .full{width:100%}
+  .proof{border:2px solid var(--line);border-radius:14px;overflow:hidden;background:#fff}
+  .proof .ph{background:var(--navy);color:#fff;padding:12px 14px}
+  .proof .ph b{font-size:15px;letter-spacing:.5px}
+  .proof .ok{background:#e3f5ea;color:var(--ok);padding:14px;text-align:center;font-weight:800;font-size:17px}
+  .proof .no{background:#fdecec;color:var(--bad);padding:14px;text-align:center;font-weight:800;font-size:16px}
+  .proof .pb{padding:12px 14px}
+  .proof table{width:100%;border-collapse:collapse;font-size:13px;margin:6px 0}
+  .proof th{font-size:11px;color:var(--muted);text-align:left;font-weight:600;padding:4px 3px;border-bottom:1px solid var(--line)}
+  .proof td{padding:6px 3px;border-bottom:1px solid var(--line)}
+  .proof .code{font:800 22px/1.2 ui-monospace,Menlo,Consolas,monospace;letter-spacing:3px;color:var(--navy)}
+  .proof .kv{display:flex;justify-content:space-between;font-size:13px;padding:3px 0}
   .badge{display:inline-block;font-size:10px;font-weight:700;padding:3px 8px;border-radius:99px;letter-spacing:.3px}
   .b-new{background:#fff3e0;color:var(--warn)}
   .b-ok{background:#e3f5ea;color:var(--ok)}
@@ -140,7 +151,7 @@
    Data is stored on the phone (IndexedDB). Nothing leaves the
    phone until the operator taps "Upload to Cloud".
    ========================================================= */
-const APP_VERSION = '1.7.4';
+const APP_VERSION = '1.8.0';
 const HUB_URL = 'https://script.google.com/macros/s/AKfycbwnmnHZio9ZR13RNc4CFAdVFBSCcycojXxAf-zPEik1oTtyKk-ZS2QE5f-Y1LxLczrf/exec';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -257,6 +268,7 @@ async function render(){
   if (route.view==='project') return viewProject(route.id);
   if (route.view==='bh') return viewBH(route.id, route.tab||'info');
   if (route.view==='liq') return viewLiq(route.id);
+  if (route.view==='proof') return viewProof(route.id);
 }
 
 /* ---------- Home: projects ---------- */
@@ -345,13 +357,93 @@ async function viewProject(id){
   $('#dp').onclick = () => deleteProject(p);
   document.querySelectorAll('[data-b]').forEach(c=>c.onclick=()=>go({view:'bh', id:c.dataset.b}));
   const pend = bhs.filter(b=>!b.uploadedAt || b.updatedAt>b.uploadedAt);
-  setFab(`<button class="pri" id="nb">+ New Borehole</button>${bhs.length?(pend.length?`<button class="acc" id="ua">☁ Upload Project (${pend.length} BH)</button>`:`<button id="ua" disabled>✓ Project uploaded</button>`):''}`);
+  setFab(`<button class="pri" id="nb">+ New Borehole</button>${bhs.length?(pend.length?`<button class="acc" id="ua">☁ Upload Project (${pend.length} BH)</button>`:`<button class="acc" id="pf">🧾 Proof of upload</button>`):''}`);
   $('#nb').onclick = async () => {
     const next = 'BH-' + (bhs.length + 1);
     const b = {uid:uid(), projectUid:id, bhNo:next, dateStart:'', dateEnd:'', operator:'', helper:'', method:'Standard Penetration Test', weather:'', gps:null, spt:[], water:[], notes:'', createdAt:nowISO(), updatedAt:nowISO(), uploadedAt:null};
     await dbPut('boreholes', b); go({view:'bh', id:b.uid, tab:'info'});
   };
   if ($('#ua') && pend.length) $('#ua').onclick = () => uploadMany(pend.map(b=>b.uid));
+  if ($('#pf')) $('#pf').onclick = () => go({view:'proof', id:p.uid});
+}
+
+/* ---------- Proof of upload: checks with the Hub what it really received; the operator screenshots this ---------- */
+async function viewProof(id){
+  const p = await dbGet('projects', id); if(!p) return go({view:'home'});
+  const bhs = (await dbByIndex('boreholes','project',id)).sort((a,b)=>a.bhNo.localeCompare(b.bhNo, undefined, {numeric:true}));
+  setFab('');
+  $('#app').innerHTML = `<div class="crumb"><a href="#" id="bk">‹ ${esc(p.name)}</a></div><div class="empty">Checking with Centrogeo Hub…</div>`;
+  $('#bk').onclick = e => { e.preventDefault(); go({view:'project', id}); };
+  const mine = [];
+  for (const b of bhs){
+    const phs = (await dbByIndex('photos','bh',b.uid)).filter(x=>x.kind!=='receipt');
+    mine.push({b, photos: phs.length, notSent: phs.filter(x=>!x.uploadedAt).length, samples: (b.spt||[]).length,
+      changed: !b.uploadedAt || b.updatedAt > b.uploadedAt});
+  }
+  let r;
+  try {
+    if (!navigator.onLine) throw new Error('No signal. Connect to the internet to get the proof.');
+    r = await post({action:'proof', project:{uid:p.uid, hubId:p.hubId}, boreholes: bhs.map(b=>({uid:b.uid, bhNo:b.bhNo}))});
+  } catch(e){
+    if (route.view!=='proof' || route.id!==id) return;
+    $('#app').innerHTML = `<div class="crumb"><a href="#" id="bk">‹ ${esc(p.name)}</a></div><div class="card" style="color:var(--bad)">${esc(e.message||e)}</div><button class="full" id="rt">Try again</button>`;
+    $('#bk').onclick = ev => { ev.preventDefault(); go({view:'project', id}); }; $('#rt').onclick = () => render(); return;
+  }
+  if (route.view!=='proof' || route.id!==id) return;
+  await refreshLiq([p]);
+  const fresh = await dbGet('projects', id) || p;
+  const problems = [];
+  const rows = mine.map(m => {
+    const h = (r.boreholes||[]).find(x=>x.uid===m.b.uid) || {};
+    let ok = true;
+    if (!h.found){ ok = false; problems.push(`${m.b.bhNo} is not in the Hub yet`); }
+    else {
+      if (m.changed){ ok = false; problems.push(`${m.b.bhNo} has changes not uploaded`); }
+      if (m.notSent){ ok = false; problems.push(`${m.b.bhNo}: ${m.notSent} photo${m.notSent>1?'s':''} not uploaded`); }
+      if (h.samples < m.samples){ ok = false; problems.push(`${m.b.bhNo}: Hub has ${h.samples} of ${m.samples} samples`); }
+      if (h.photos < m.photos){ ok = false; problems.push(`${m.b.bhNo}: Hub has ${h.photos} of ${m.photos} photos`); }
+    }
+    return `<tr><td><b>${esc(m.b.bhNo)}</b></td><td>${h.found?h.samples:'–'}</td><td>${h.found?h.photos:'–'}</td><td>${esc(h.waterLevel||'–')}${h.waterLevel&&h.waterLevel!=='Dry'?' m':''}</td><td>${ok?'<span class="badge b-ok">✓ OK</span>':'<span class="badge b-bad">✗</span>'}</td></tr>`;
+  }).join('');
+  if (!bhs.length) problems.push('No boreholes');
+  // Liquidation
+  const got = (fresh.cash||[]).reduce((t,c)=>t+(Number(c.amount)||0),0), spent = (fresh.expenses||[]).reduce((t,e)=>t+(Number(e.amount)||0),0);
+  const receipts = (await dbByIndex('photos','bh','p:'+id)).filter(x=>x.kind==='receipt').length;
+  const hl = r.liq && !r.liq.error ? r.liq : null;
+  const liqChanged = fresh.liq && fresh.liq.sentAt && (fresh.liqEditedAt||'') > fresh.liq.sentAt && (hl?hl.status:fresh.liq.status) !== 'approved';
+  let liqText;
+  if (!(fresh.cash||[]).length && !(fresh.expenses||[]).length){ liqText = '<span class="badge b-bad">Nothing entered</span>'; problems.push('Liquidation is empty'); }
+  else if (r.liq && r.liq.error){ liqText = '<span class="badge b-new">Could not check</span>'; problems.push('Liquidation could not be checked, try again'); }
+  else if (!hl){ liqText = '<span class="badge b-bad">Not sent</span>'; problems.push('Liquidation not sent – tap Upload Project'); }
+  else if (liqChanged){ liqText = '<span class="badge b-bad">Changed · upload again</span>'; problems.push('Liquidation changed – upload again'); }
+  else { const [t,c] = LIQ_LABEL[hl.status] || LIQ_LABEL.pending; liqText = `<span class="badge ${c}">Received · ${t}</span>`; if (hl.status==='returned') problems.push('Liquidation was returned by the office'); }
+  const done = r.found && !problems.length;
+  $('#app').innerHTML = `
+    <div class="crumb"><a href="#" id="bk">‹ ${esc(p.name)}</a></div>
+    <div class="proof">
+      <div class="ph"><b>CENTROGEO · PROOF OF UPLOAD</b><div style="font-size:12px;opacity:.85">Field Boring app v${APP_VERSION} · checked with Centrogeo Hub</div></div>
+      ${done?'<div class="ok">✓ COMPLETE · ALL UPLOADED</div>':'<div class="no">✗ NOT COMPLETE YET</div>'}
+      <div class="pb">
+        <b style="font-size:15px">${esc(r.name||p.name)}</b>
+        <div class="muted">${esc(r.client||p.client||'')}${(r.client||p.client)&&(r.location||p.location)?' · ':''}${esc(r.location||p.location||'')}</div>
+        <table><tr><th>BH</th><th>Samples</th><th>Photos</th><th>Water</th><th></th></tr>${rows}</table>
+        <div style="margin-top:10px"><b>Liquidation</b></div>
+        <div class="kv"><span>Petty cash</span><b>${peso(got)}</b></div>
+        <div class="kv"><span>Expenses (${(fresh.expenses||[]).length}, ${receipts} receipt${receipts===1?'':'s'})</span><b>${peso(spent)}</b></div>
+        <div class="kv"><span>${got-spent<0?'Over':'Balance'}</span><b>${peso(Math.abs(got-spent))}</b></div>
+        <div class="kv"><span>Status</span>${liqText}</div>
+        ${problems.length?`<div style="margin-top:10px;padding:8px 10px;border-radius:8px;background:#fdecec;color:var(--bad);font-size:13px"><b>To finish:</b><br>${problems.map(esc).join('<br>')}</div>`:''}
+        <div style="margin-top:12px;border-top:1px dashed var(--line);padding-top:10px">
+          <div class="kv"><span>Uploaded by</span><b>${esc(r.by||S.hubName||'')}</b></div>
+          <div class="kv"><span>Checked</span><b>${esc(fmtDT(r.checkedAt))}</b></div>
+          <div class="kv" style="align-items:center"><span>Proof code</span><span class="code">${esc(r.code||'')}</span></div>
+        </div>
+      </div>
+    </div>
+    <p class="muted" style="text-align:center;margin-top:10px">${done?'Take a screenshot of this screen and send it to the office.':'Finish the items above, then open this again.'}</p>
+    <button class="full" id="rt">↻ Check again</button>`;
+  $('#bk').onclick = e => { e.preventDefault(); go({view:'project', id}); };
+  $('#rt').onclick = () => render();
 }
 
 async function deleteBH(bhUid){
