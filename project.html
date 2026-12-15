@@ -69,12 +69,13 @@ footer{text-align:center;font-size:14px;color:var(--mut);padding:0 16px 30px}
 <script>{
 const HUB='https://script.google.com/macros/s/AKfycbwnmnHZio9ZR13RNc4CFAdVFBSCcycojXxAf-zPEik1oTtyKk-ZS2QE5f-Y1LxLczrf/exec';
 const code=(location.hash||'').slice(1);
+const post=o=>fetch(HUB,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify(o)});
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fd=v=>{if(!v)return'';const d=new Date(v);return isNaN(d)?String(v):d.toLocaleDateString('en-PH',{month:'short',day:'numeric',year:'numeric'})};
 const fail=m=>{$('pn').textContent='Project page';$('pc').textContent=m;document.querySelectorAll('main .card').forEach(c=>c.hidden=true)};
 const cache={};
-async function img(id){if(cache[id])return cache[id];const r=await fetch(HUB+'?c='+encodeURIComponent(code)+'&ph='+encodeURIComponent(id));const j=await r.json();if(!j.b64)throw 0;return cache[id]=`data:${j.mime||'image/jpeg'};base64,${j.b64}`}
+async function img(id){if(cache[id])return cache[id];const r=await post({action:'clientView',c:code,ph:id});const j=await r.json();if(!j.b64)throw 0;return cache[id]=`data:${j.mime||'image/jpeg'};base64,${j.b64}`}
 let D=null,cur=[],ix=0;const lb=$('lb');
 function gal(kind,tabs,box){const groups=D.bhs.filter(b=>b[kind].length);const card=$(box).closest('.card');if(!groups.length){$(box).innerHTML='<p class="sm">No photos yet.</p>';$(tabs).innerHTML='';return}
  const keys=["All",...groups.map(b=>b.bh)];let sel="All";
@@ -89,7 +90,7 @@ document.addEventListener('click',e=>{const b=e.target.closest('.ph');if(!b)retu
 $('pv').onclick=()=>{ix=(ix-1+cur.length)%cur.length;show()};$('nx').onclick=()=>{ix=(ix+1)%cur.length;show()};$('cx').onclick=()=>{lb.hidden=true};
 document.addEventListener('keydown',e=>{if(lb.hidden)return;if(e.key==='Escape')lb.hidden=true;if(e.key==='ArrowLeft')$('pv').click();if(e.key==='ArrowRight')$('nx').click()});
 (async()=>{if(!/^[A-Za-z0-9]{20,64}$/.test(code))return fail('This link is not complete. Please ask Centrogeo for your project link.');
- try{const r=await fetch(HUB+'?c='+encodeURIComponent(code));D=await r.json()}catch(e){return fail('Could not load your project right now. Please check your connection and try again.')}
+ try{const r=await post({action:'clientView',c:code});D=await r.json()}catch(e){return fail('Could not load your project right now. Please check your connection and try again.')}
  if(D.err)return fail(D.err);
  document.title='Centrogeo · '+D.name;$('pn').textContent=D.name;$('pc').textContent=[D.client,D.location].filter(Boolean).join(' · ');
  const dates=D.started?(fd(D.started)+(D.ended&&D.ended!==D.started?' to '+fd(D.ended):'')):'';
