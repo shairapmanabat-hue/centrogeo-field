@@ -1,0 +1,21 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>Centrogeo Report Hub</title></head>
+<body><div id="cgl" style="font:16px Arial,sans-serif;padding:32px;color:#14305a">Loading Centrogeo Report Hub...</div>
+<script>
+/* Opens the Report Hub without going through script.google.com in the address bar, so it also works
+   in browsers signed in to several Google accounts. Server calls go by plain POST (no Google cookies). */
+(function(){
+  var EXEC="https://script.google.com/macros/s/AKfycbwnmnHZio9ZR13RNc4CFAdVFBSCcycojXxAf-zPEik1oTtyKk-ZS2QE5f-Y1LxLczrf/exec";
+  function post(fn,args){return fetch(EXEC,{method:"POST",headers:{"Content-Type":"text/plain;charset=utf-8"},body:JSON.stringify({api:fn,args:args})})
+    .then(function(r){if(!r.ok)throw new Error("Server error "+r.status);return r.json()})
+    .then(function(j){if(!j||!j.ok)throw new Error(j&&j.error||"Server error");return j.result})}
+  function runner(ok,fail){return new Proxy({},{get:function(_,k){
+    if(k==="withSuccessHandler")return function(f){return runner(f,fail)};
+    if(k==="withFailureHandler")return function(f){return runner(ok,f)};
+    if(k==="withUserObject")return function(){return runner(ok,fail)};
+    return function(){var a=[].slice.call(arguments);post(String(k),a).then(function(r){ok&&ok(r)},function(e){fail&&fail(e)})}}})}
+  window.google={script:{run:runner(null,null),host:{close:function(){},setHeight:function(){},setWidth:function(){}}}};
+  window.cgOutside=true;
+  post("api_page",[]).then(function(h){document.open();document.write(h);document.close()},
+    function(e){document.getElementById("cgl").textContent="Could not load the Report Hub: "+e.message+". Please check your connection and refresh."});
+})();
+</script></body></html>
